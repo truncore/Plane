@@ -57,6 +57,12 @@ x-api-build: &api-build
   context: ./apps/api
   dockerfile: Dockerfile.api
 
+x-hc: &hc
+  interval: 30s
+  timeout: 10s
+  retries: 3
+  start_period: 30s
+
 services:
   web:
     build:
@@ -87,11 +93,19 @@ services:
       LIVE_SERVER_SECRET_KEY: ${SERVICE_PASSWORD_64_LIVESECRET}
     depends_on:
       - api
+    healthcheck:
+      <<: *hc
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3000/live/health"]
 
   api:
     build: *api-build
     command: ./bin/docker-entrypoint-api.sh
     restart: unless-stopped
+    healthcheck:
+      <<: *hc
+      # first boot waits for migrations
+      start_period: 180s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
     volumes:
       - logs_api:/code/plane/logs
     environment:
@@ -106,6 +120,9 @@ services:
     build: *api-build
     command: ./bin/docker-entrypoint-worker.sh
     restart: unless-stopped
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "pgrep", "-f", "celery -A plane worker"]
     volumes:
       - logs_worker:/code/plane/logs
     environment:
@@ -117,6 +134,9 @@ services:
     build: *api-build
     command: ./bin/docker-entrypoint-beat.sh
     restart: unless-stopped
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "pgrep", "-f", "celery -A plane beat"]
     volumes:
       - logs_beat-worker:/code/plane/logs
     environment:
@@ -154,12 +174,18 @@ services:
   plane-redis:
     image: valkey/valkey:7.2.11-alpine
     restart: unless-stopped
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "valkey-cli", "ping"]
     volumes:
       - redisdata:/data
 
   plane-mq:
     image: rabbitmq:3.13.6-management-alpine
     restart: unless-stopped
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
     environment:
       RABBITMQ_DEFAULT_USER: ${SERVICE_USER_RABBITMQ}
       RABBITMQ_DEFAULT_PASS: ${SERVICE_PASSWORD_RABBITMQ}
@@ -171,6 +197,9 @@ services:
     image: docker.io/pgsty/silo:RELEASE.2026-09-16T00-00-00Z
     command: server /export --console-address ":9090"
     restart: unless-stopped
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9000/minio/health/live"]
     environment:
       <<: *minio-env
     volumes:
@@ -179,6 +208,10 @@ services:
   proxy:
     image: makeplane/plane-proxy:v1.5.0
     restart: unless-stopped
+    healthcheck:
+      <<: *hc
+      # Caddy's admin endpoint: checks the proxy itself, not the apps behind it
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:2019/config/"]
     environment:
       <<: *proxy-env
     volumes:
